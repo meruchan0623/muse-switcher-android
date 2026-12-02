@@ -20,16 +20,16 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
@@ -77,15 +77,16 @@ jobs:
           mkdir -p release-artifacts
 
           cp app/build/outputs/apk/debug/app-debug.apk \
-            "release-artifacts/muse-switcher-android-v${VERSION}-${SHORT_SHA}-debug.apk"
+            "release-artifacts/muse-switcher-android-v${VERSION}-debug.apk"
 
           if [ -f app/build/outputs/apk/release/app-release.apk ]; then
             cp app/build/outputs/apk/release/app-release.apk \
-              "release-artifacts/muse-switcher-android-v${VERSION}-${SHORT_SHA}-release.apk"
+              "release-artifacts/muse-switcher-android-v${VERSION}-release.apk"
           fi
 
           (cd release-artifacts && sha256sum *.apk > SHA256SUMS.txt)
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
           echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
           ls -lh release-artifacts
 
@@ -94,23 +95,51 @@ jobs:
         run: rm -f keystore/release.jks keystore.properties
 
       - name: Upload APK artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: muse-switcher-android-apk
+          name: muse-switcher-android-v${{ steps.package.outputs.version }}
           path: release-artifacts/*
           retention-days: 30
 
-      - name: Publish latest build to GitHub Releases
+      - name: Publish GitHub Release
         if: github.ref == 'refs/heads/main'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: latest
-          name: "Muse Switcher Android v${{ steps.package.outputs.version }} (main)"
-          body: |
-            自动构建自 `main` 分支提交 `${{ steps.package.outputs.short_sha }}`。
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.package.outputs.tag }}
+          VERSION: ${{ steps.package.outputs.version }}
+          SHORT_SHA: ${{ steps.package.outputs.short_sha }}
+          HAS_SIGNING: ${{ steps.signing.outputs.has_signing }}
+        run: |
+          cat > release-notes.md <<EOF
+          Muse Switcher Android \`${TAG}\` 正式构建产物（源自 \`main\` 分支提交 \`${SHORT_SHA}\`）。
 
-            - `*-debug.apk`：使用调试密钥签名，可直接安装体验。
-            - 若仓库已配置 Release 签名 Secrets，则会同时附带 `*-release.apk`。
-          prerelease: true
-          make_latest: true
-          files: release-artifacts/*
+          ### 安装包说明
+          - \`muse-switcher-android-v${VERSION}-debug.apk\`：调试密钥签名版，可直接安装体验。
+          EOF
+
+          if [ "$HAS_SIGNING" = "true" ]; then
+            cat >> release-notes.md <<EOF
+          - \`muse-switcher-android-v${VERSION}-release.apk\`：正式签名发布版（推荐安装）。
+          EOF
+          fi
+
+          cat >> release-notes.md <<EOF
+          - \`SHA256SUMS.txt\`：安装包 SHA-256 校验文件。
+          EOF
+
+          git tag -f "$TAG" "$GITHUB_SHA"
+          git push origin "refs/tags/${TAG}" --force
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-artifacts/* --clobber
+            gh release edit "$TAG" \
+              --title "${TAG}" \
+              --notes-file release-notes.md \
+              --prerelease=false \
+              --latest
+          else
+            gh release create "$TAG" release-artifacts/* \
+              --title "${TAG}" \
+              --notes-file release-notes.md \
+              --latest
+          fi

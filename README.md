@@ -4,6 +4,13 @@ Muse Switcher 的 Android 客户端实现，基于 Kotlin 与 Jetpack Compose �
 
 > **项目来源**：本项目源自并参考自桌面端原项目 [lucaisgrowing/muse-switcher](https://github.com/lucaisgrowing/muse-switcher)，感谢原作者的开源工作。
 
+## 下载安装
+
+- **最新正式版下载页**：[GitHub Releases (Latest)](https://github.com/meruchan0623/muse-switcher-android/releases/latest)
+- **全部历史版本**：[All Releases](https://github.com/meruchan0623/muse-switcher-android/releases)
+
+> 若仓库已配置签名 Secrets，优先下载 `*-release.apk`；否则可直接下载安装 `*-debug.apk`。
+
 ## 主要功能
 
 - **多账号工作台**：通过独立 WebView 会话管理多个 Muse 账号，支持账号置顶、排序、标签、备注、自定义代理与时区、Cookie 导入导出、额度刷新，以及一键切换至剩余额度最优账号继续对话。
@@ -52,20 +59,52 @@ keyPassword=your_key_password
 
 输出路径：`app/build/outputs/apk/release/app-release.apk`
 
-## CI 自动构建（GitHub Actions）
+## CI 自动构建与正式发布（GitHub Actions）
 
 工作流定义位于 [`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml)。
 
 - **触发时机**：每次推送到 `main` 分支，或在 GitHub Actions 页面手动触发（`workflow_dispatch`）。
-- **构建流程**：自动运行单元测试（`testDebugUnitTest`）并构建可直接安装的 APK，同时生成 `SHA256SUMS.txt` 校验文件。
-- **产物获取**：
-  - GitHub Actions 对应运行记录的 **Artifacts** 中下载 `muse-switcher-android-apk`；
-  - 仓库 **Releases** 页面中直接下载自动更新的 `latest` 预发布版本。
-- **可选 Release 签名**：默认情况下 CI 会构建可直接安装的 Debug APK；如需在 CI 中同时构建已签名的 Release APK，可在仓库 `Settings -> Secrets and variables -> Actions` 中配置以下 4 个 Secrets：
-  - `ANDROID_KEYSTORE_BASE64`（Release `.jks` 文件的 Base64 编码）
-  - `ANDROID_STORE_PASSWORD`
-  - `ANDROID_KEY_ALIAS`
-  - `ANDROID_KEY_PASSWORD`
+- **构建与发布流程**：
+  1. 自动运行单元测试（`testDebugUnitTest`）；
+  2. 构建 Debug APK（若已配置签名 Secrets，同时构建已签名的 Release APK）并生成 `SHA256SUMS.txt`；
+  3. 上传产物至 GitHub Actions Artifacts；
+  4. 按 `app/build.gradle.kts` 中的 `versionName`（例如 `v1.3.0`）自动创建或更新对应的**正式 GitHub Release**，标记为 `Latest` 显示在仓库首页右侧 Releases 区域。
+
+### 配置签名 Release APK 的 GitHub Secrets
+
+默认情况下，CI 仅构建并发布 Debug APK。如需 CI 自动产出正式签名的 `muse-switcher-android-v<version>-release.apk`，请在仓库的 `Settings -> Secrets and variables -> Actions -> Repository secrets` 中添加以下 4 项：
+
+| Secret 名称 | 说明 |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | Release `.jks` / `.keystore` 签名文件的单行 Base64 编码 |
+| `ANDROID_STORE_PASSWORD` | Keystore 仓库密码（对应 `keystore.properties` 中的 `storePassword`） |
+| `ANDROID_KEY_ALIAS` | 签名密钥别名（对应 `keystore.properties` 中的 `keyAlias`） |
+| `ANDROID_KEY_PASSWORD` | 签名密钥密码（对应 `keystore.properties` 中的 `keyPassword`） |
+
+#### 1. 生成 `ANDROID_KEYSTORE_BASE64`
+
+- **macOS**（直接复制到剪贴板）：
+
+```bash
+base64 -i keystore/muse-switcher-release.jks | tr -d '\n' | pbcopy
+```
+
+- **Linux**：
+
+```bash
+base64 -w 0 keystore/muse-switcher-release.jks
+```
+
+#### 2. 通过 GitHub CLI 批量写入 Secrets（可选）
+
+```bash
+base64 -i keystore/muse-switcher-release.jks | tr -d '\n' | gh secret set ANDROID_KEYSTORE_BASE64
+gh secret set ANDROID_STORE_PASSWORD
+gh secret set ANDROID_KEY_ALIAS
+gh secret set ANDROID_KEY_PASSWORD
+```
+
+配置完成后，下次推送到 `main` 或在 Actions 页面手动触发 `Build Android APK`，即可自动构建并随正式 Release 一起发布已签名的 Release APK。
 
 ## 致谢
 
