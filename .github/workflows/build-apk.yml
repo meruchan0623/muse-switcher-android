@@ -1,0 +1,116 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Test & Build APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest --no-daemon
+
+      - name: Configure release signing (if secrets provided)
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            mkdir -p keystore
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > keystore/release.jks
+            cat > keystore.properties <<EOF
+          storeFile=${GITHUB_WORKSPACE}/keystore/release.jks
+          storePassword=${STORE_PASSWORD}
+          keyAlias=${KEY_ALIAS}
+          keyPassword=${KEY_PASSWORD}
+          EOF
+            echo "has_signing=true" >> "$GITHUB_OUTPUT"
+            echo "Release signing configured."
+          else
+            echo "has_signing=false" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets not configured; skipping signed release build."
+          fi
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Build Signed Release APK
+        if: steps.signing.outputs.has_signing == 'true'
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Collect APKs and SHA256 checksums
+        id: package
+        run: |
+          VERSION=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          VERSION="${VERSION:-dev}"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          mkdir -p release-artifacts
+
+          cp app/build/outputs/apk/debug/app-debug.apk \
+            "release-artifacts/muse-switcher-android-v${VERSION}-${SHORT_SHA}-debug.apk"
+
+          if [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            cp app/build/outputs/apk/release/app-release.apk \
+              "release-artifacts/muse-switcher-android-v${VERSION}-${SHORT_SHA}-release.apk"
+          fi
+
+          (cd release-artifacts && sha256sum *.apk > SHA256SUMS.txt)
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          ls -lh release-artifacts
+
+      - name: Clean up signing files
+        if: always()
+        run: rm -f keystore/release.jks keystore.properties
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: muse-switcher-android-apk
+          path: release-artifacts/*
+          retention-days: 30
+
+      - name: Publish latest build to GitHub Releases
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: "Muse Switcher Android v${{ steps.package.outputs.version }} (main)"
+          body: |
+            自动构建自 `main` 分支提交 `${{ steps.package.outputs.short_sha }}`。
+
+            - `*-debug.apk`：使用调试密钥签名，可直接安装体验。
+            - 若仓库已配置 Release 签名 Secrets，则会同时附带 `*-release.apk`。
+          prerelease: true
+          make_latest: true
+          files: release-artifacts/*
